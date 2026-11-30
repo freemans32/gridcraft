@@ -35,6 +35,7 @@ mod sheet_copy_spill;
 mod sheet_name_quoting;
 mod sort_cross_sheet_references;
 mod sparse_clear_invalidation;
+mod spelling_hunspell;
 mod stored_list_shape;
 mod structural_edit_rewrite;
 mod subtotal_filter_roundtrip;
