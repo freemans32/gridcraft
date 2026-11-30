@@ -44,9 +44,14 @@
   "names": [],
   "props": {
     "author": "GridCraft User",
+    "category": "",
     "company": "",
+    "created": "",
     "description": "",
     "keywords": "",
+    "last_modified_by": "",
+    "last_printed": "",
+    "modified": "",
     "subject": "",
     "title": ""
   },

@@ -415,7 +415,12 @@
     "author": "GridCraft User",
     "company": "",
     "keywords": "",
-    "description": ""
+    "description": "",
+    "category": "",
+    "last_modified_by": "",
+    "created": "",
+    "modified": "",
+    "last_printed": ""
   },
   "protected_structure": false,
   "custom_lists": [],
