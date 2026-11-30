@@ -8714,6 +8714,7 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
 }
 
+#[test]
 fn fill_series_autofill_continues_the_seed_pattern() {
     // Issue #3951: type "autofill" extends the seed as a drag would (2, 4 -> 6, 8, 10, 12), not step one.
     let mut s = s();

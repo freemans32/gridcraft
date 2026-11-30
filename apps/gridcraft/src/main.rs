@@ -84,7 +84,7 @@ impl eframe::App for App {
         self.windows.show(&mut self.app, ui);
     }
     fn on_exit(&mut self) {
-        self.0.autosave_on_exit();
+        self.app.autosave_on_exit();
         print::finish_pending_jobs();
         // Before the process ends: a last copy of unsaved work, and no leftover copies.
         self.app.session.finish_recovery();

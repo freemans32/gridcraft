@@ -278,6 +278,7 @@ fn blank_cash_flows_follow_excel_for_xirr_and_xnpv() {
     close_tol(ev("XIRR", vec![v0, d0]), 0.000_664_654_374_122_619_6, 1e-7);
 }
 
+#[test]
 fn tvm_at_a_rate_of_minus_one_and_below() {
     // Observed on Windows Excel (Microsoft 365, 16.0.20430). PMT, and IPMT and PPMT through it, has no
     // value at a rate of -1 or below.

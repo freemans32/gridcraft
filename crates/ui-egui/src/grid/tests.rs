@@ -531,6 +531,7 @@ fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
     check_cf(&mut app);
 }
 
+#[test]
 fn zoom_keeps_the_point_under_the_pointer() {
     // #1851: Ctrl+wheel zoomed towards the top-left corner. With frozen panes (whose width
     // grows with the zoom too) the sheet point under the pointer stays under it.

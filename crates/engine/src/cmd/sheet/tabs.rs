@@ -208,7 +208,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             // next to it that stays inside (#3741).
             let ends = |e: gridcraft_formula::Expr| gridcraft_formula::adjust::move_sheet_ends(&e, &name, &order, at).unwrap_or(e);
             for si in 0..cx.wb.sheets.len() {
-                let keys: Vec<(CellRef, Arc<gridcraft_model::Formula>)> =
+                let keys: Vec<(gridcraft_core::CellRef, Arc<gridcraft_model::Formula>)> =
                     cx.wb.sheets.get(si).map(|s| s.cells.iter().filter_map(|(c, x)| x.formula.clone().map(|f| (c, f))).collect()).unwrap_or_default();
                 let Some(sh) = cx.wb.sheet_mut(si) else { continue };
                 for (c, f) in keys {
@@ -221,7 +221,6 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
             crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| ends(e))?;
-            crate::cmd::edit::rewrite_cell_links(&mut cx.wb, |_, e| ends(e));
             for n in cx.wb.names.iter_mut() {
                 if let Ok(e) = gridcraft_formula::parse_name(&n.formula)
                     && let Some(ne) = gridcraft_formula::adjust::move_sheet_ends(&e, &name, &order, at)

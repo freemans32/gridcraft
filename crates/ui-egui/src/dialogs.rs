@@ -312,6 +312,7 @@ impl Dialog {
     }
 
     /// Opens the named dialog with defaults from the active workbook, including a cell's stored hyperlink.
+    #[expect(clippy::cognitive_complexity, reason = "perso: the Function Arguments dialog of #4538 adds a branch")]
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();

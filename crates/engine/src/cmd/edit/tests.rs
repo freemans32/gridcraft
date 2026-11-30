@@ -685,6 +685,7 @@ fn transposed_paste_turns_every_kind_of_reference_the_way_excel_does() {
     assert_eq!(formula(&mut s, "F10"), "=SUM($C11:$XFD13)");
 }
 
+#[test]
 fn cut_paste_moves_data_validation_off_the_emptied_source() {
     // #3766: the rule was copied to the destination but stayed active on the emptied source.
     let mut s = Session::new();

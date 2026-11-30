@@ -2958,6 +2958,7 @@ fn concat_operator_cuts_at_the_cell_limit() {
     assert_eq!(t.get("A5"), Value::Error(CellError::Value));
 }
 
+#[test]
 fn pmt_keeps_a_tiny_rate_s_digits() {
     // pmt.00051 and 00052: forming 1+rate first gives -277.7778049371228.
     let mut t = T::new();
