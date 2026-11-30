@@ -1421,12 +1421,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Formule",
         "More Rules…" => "Autres règles…",
         // Conditional formatting: the formatting presets the rule editor offers.
-        "Light Red Fill with Dark Red Text" => "Remplissage rouge clair avec texte rouge foncé",
-        "Yellow Fill with Dark Yellow Text" => "Remplissage jaune avec texte jaune foncé",
-        "Green Fill with Dark Green Text" => "Remplissage vert avec texte vert foncé",
-        "Light Red Fill" => "Remplissage rouge clair",
-        "Red Text" => "Texte rouge",
-        "Red Border" => "Bordure rouge",
 
         "Picture" => "Image",
         "Format\nPicture" => "Format de\nl'image",
