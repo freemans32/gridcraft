@@ -1434,6 +1434,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Height:" => "Hauteur :",
         "Width:" => "Largeur :",
         "Lock aspect ratio" => "Conserver les proportions",
+        "Display options for this workbook" => "Options d'affichage de ce classeur",
+        "Edit Hyperlink" => "Modifier le lien hypertexte",
+        "Edit Hyperlink…" => "Modifier le lien hypertexte…",
+        "Highlight the active cell's row" => "Surligner la ligne de la cellule active",
+        "Open Hyperlink" => "Ouvrir le lien hypertexte",
+        "Remove Hyperlink" => "Supprimer le lien hypertexte",
+        "Resize formula bar" => "Redimensionner la barre de formule",
+        "Show horizontal scroll bar" => "Afficher la barre de défilement horizontale",
+        "Show sheet tabs" => "Afficher les onglets de feuille",
+        "Show vertical scroll bar" => "Afficher la barre de défilement verticale",
         _ => return None,
     })
 }
