@@ -2,6 +2,7 @@
 
 mod autofit_filter_buttons;
 mod cascading_filter_values;
+mod big_clipboard_copy;
 mod cf_formula_validate;
 mod chart_area_stacked100;
 mod chart_line_stacked100;
