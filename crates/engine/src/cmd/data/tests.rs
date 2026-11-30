@@ -805,7 +805,6 @@ fn list_search_source_matches_list_items_within_budget() {
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
 
-
 #[test]
 fn ignore_blank_accepts_any_value_while_a_limit_cell_is_blank() {
     // #3780: with Ignore blank, Excel counts a value as valid when a cell the minimum or maximum

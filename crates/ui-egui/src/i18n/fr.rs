@@ -1421,7 +1421,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Formule",
         "More Rules…" => "Autres règles…",
         // Conditional formatting: the formatting presets the rule editor offers.
-
         "Picture" => "Image",
         "Format\nPicture" => "Format de\nl'image",
         "Format Picture" => "Format de l'image",
