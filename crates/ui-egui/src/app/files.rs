@@ -1,4 +1,4 @@
-use super::{Json, Notice, NoticeKind, OpenWindow, SheetApp, clean_error, json};
+use super::{Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
 
 impl SheetApp {
     pub fn open_path(&mut self, path: &str) {
@@ -126,9 +126,9 @@ impl SheetApp {
         }
         // After the poll: a finished save may have reset the failure count.
         let gate = GATE_MS * f64::from(1u32 << self.autosave_failures.min(5));
-        let pending =
-            self.ui.autosave && self.session.active().is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")));
-        if !pending {
+        let dirty_xlsx = self.session.active().is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")));
+        if !(self.ui.autosave && dirty_xlsx) {
+            self.end_autosave_hold();
             return;
         }
         let now = crate::monotonic_ms();
@@ -143,6 +143,18 @@ impl SheetApp {
             return;
         }
         self.grid.last_autosave = now;
+        // AutoSave never drops something on its own: it waits for a Save, which asks.
+        let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
+        if !losses.is_empty() {
+            let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
+            if self.held_losses.get(&uid) != Some(&losses) {
+                let text = format!("AutoSave is on hold for this workbook. {}", losses.messages().join(" "));
+                self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
+                self.held_losses.insert(uid, losses);
+            }
+            return;
+        }
+        self.end_autosave_hold();
         self.store_view_state();
         let Some(job) = self.session.autosave_job() else { return };
         match crate::autosave::InFlight::start(job.clone(), ctx) {
@@ -192,6 +204,10 @@ impl SheetApp {
         if !self.ui.autosave {
             return;
         }
+        // As AutoSave itself: a save that would lose something waits for the user's Save.
+        if !self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) }).is_empty() {
+            return;
+        }
         if let Some(job) = self.session.autosave_job() {
             let started = crate::monotonic_ms();
             let result = crate::autosave::run(&job);
@@ -212,6 +228,18 @@ impl SheetApp {
             if !self.session.recovery_copies().is_empty() && self.session.only_untouched_blank() {
                 self.open_backstage(crate::backstage::Page::Open);
             }
+        }
+    }
+
+    /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has
+    /// changes whose loss wasn't agreed to. When it ends, so does its notice (another notice stays),
+    /// and a later hold is said again.
+    fn end_autosave_hold(&mut self) {
+        let Some(uid) = self.session.active().map(|d| d.uid) else { return };
+        if self.held_losses.remove(&uid).is_some()
+            && self.notice.as_ref().is_some_and(|n| n.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss"))
+        {
+            self.notice = None;
         }
     }
 
