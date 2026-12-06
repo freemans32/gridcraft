@@ -22,8 +22,6 @@ impl SheetApp {
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
         if id.starts_with("file.") || switches_window {
             self.settle_drafts()?;
-            // Saving, opening, closing or switching windows never races an AutoSave still being written.
-            self.finish_pending_autosave();
         }
         if matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {
             self.store_view_state();

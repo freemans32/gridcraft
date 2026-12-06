@@ -3068,6 +3068,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "spellbook",
  "tempfile",
  "thiserror 2.0.21",
  "unicode-segmentation",
@@ -3089,7 +3090,6 @@ name = "gridcraft-functions"
 version = "0.20.0"
 dependencies = [
  "gridcraft-core",
- "libm",
  "regex",
 ]
 

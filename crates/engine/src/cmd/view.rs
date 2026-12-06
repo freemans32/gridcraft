@@ -38,6 +38,16 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("view.gridlines", "Gridlines", ["View", "Show"], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "gridlines")),
         cmd!("view.headings", "Headings", ["View", "Show"], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "headings")),
         cmd!("view.showZeros", "Show Zeros", [], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "zeros")),
+        cmd!("view.focusCell", "Focus Cell", ["View", "Show", "Focus Cell"], None, "{on?}", has_doc, focus_cell),
+        cmd!(
+            "view.focusCellColor",
+            "Focus Cell Color",
+            ["View", "Show", "Focus Cell", "Focus Cell Color"],
+            None,
+            "{color: \"#RRGGBB\" | \"default\"}",
+            has_doc,
+            focus_cell_color
+        ),
         cmd!(
             noundo "view.showPageBreaks",
             "Show Page Breaks",

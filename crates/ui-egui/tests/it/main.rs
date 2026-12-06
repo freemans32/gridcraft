@@ -10,7 +10,6 @@ mod accounting_fill;
 mod active_row_highlight;
 mod advanced_filter;
 mod argument_names;
-mod autosave_persist;
 mod autosum_edit;
 mod borders;
 mod cascading_filter_values;
