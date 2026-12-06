@@ -127,6 +127,12 @@ impl SheetApp {
         // After the poll: a finished save may have reset the failure count.
         let gate = GATE_MS * f64::from(1u32 << self.autosave_failures.min(5));
         let dirty_xlsx = self.session.active().is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")));
+        // A workbook saved since an agent changed it is the person's again.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let session = &self.session;
+            self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
+        }
         if !(self.ui.autosave && dirty_xlsx) {
             self.end_autosave_hold();
             return;
@@ -228,6 +234,21 @@ impl SheetApp {
             if !self.session.recovery_copies().is_empty() && self.session.only_untouched_blank() {
                 self.open_backstage(crate::backstage::Page::Open);
             }
+            self.end_autosave_hold();
+            self.store_view_state();
+            // Changes an agent made are saved only inside its folders (an agent's edit to a workbook
+            // the person opened elsewhere waits for the person's own Save).
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
+                let session = &mut self.session;
+                let _ = gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})));
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = self.session.run("file.save", json!({}));
+        } else if self.ui.autosave && dirty_xlsx {
+            // Keep checking even when no input arrives while the window is hidden.
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
     }
 
