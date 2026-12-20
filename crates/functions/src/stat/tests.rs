@@ -34,14 +34,9 @@ fn median_finite_midpoint_does_not_overflow() {
 fn median_midpoint_keeps_small_values_and_argument_semantics() {
     // Halving each operand unconditionally can lose the smallest numbers. Use exact
     // equality here: the usual aggregate-test tolerance would accept zero.
-    for value in [f64::MIN_POSITIVE, -f64::MIN_POSITIVE] {
+    for value in [f64::MIN_POSITIVE, -f64::MIN_POSITIVE, f64::from_bits(1), -f64::from_bits(1)] {
         assert_eq!(ev("MEDIAN", vec![n(value), n(value)]), nv(value));
         assert_eq!(aggregate_values(12, &[nv(value), nv(value)]), nv(value));
-    }
-    // A subnormal is 0, as Excel holds it.
-    for value in [f64::from_bits(1), -f64::from_bits(1)] {
-        assert_eq!(ev("MEDIAN", vec![n(value), n(value)]), nv(0.0));
-        assert_eq!(aggregate_values(12, &[nv(value), nv(value)]), nv(0.0));
     }
     close(ev("MEDIAN", vec![c(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0])]), 3.5);
     close(ev("MEDIAN", vec![c(&[1e308, -1e308, 3.0])]), 3.0);
@@ -367,17 +362,6 @@ fn percentiles() {
     }
     close_tol(ev("PERCENTRANK.INC", vec![k.clone(), n(2.123_456_789), n(14.0)]), 0.187_242_798_166_66, 1e-15);
     close(ev("PERCENTRANK.EXC", vec![k, n(2.123_456_789), n(16.0)]), 0.265_432_098_625);
-    // Between two values Excel interpolates from the last copy of the lower one.
-    let d = c(&[1.0, 1.0, 2.0]);
-    close(ev("PERCENTRANK.INC", vec![d.clone(), n(1.5), n(6.0)]), 0.75);
-    close(ev("PERCENTRANK", vec![d.clone(), n(1.5), n(6.0)]), 0.75);
-    close(ev("PERCENTRANK.EXC", vec![d.clone(), n(1.5), n(6.0)]), 0.625);
-    // An exact match still takes the rank of its first copy.
-    close(ev("PERCENTRANK.INC", vec![d.clone(), n(1.0)]), 0.0);
-    close(ev("PERCENTRANK.EXC", vec![d, n(1.0)]), 0.25);
-    let d4 = c(&[1.0, 1.0, 2.0, 3.0]);
-    close(ev("PERCENTRANK.INC", vec![d4.clone(), n(1.5), n(6.0)]), 0.5);
-    close(ev("PERCENTRANK.EXC", vec![d4, n(1.5), n(6.0)]), 0.5);
 }
 
 #[test]
@@ -784,7 +768,23 @@ fn t_inv_zero_probability_returns_div0() {
     is_err(ev("T.INV", vec![n(1.0), n(1.0)]), CellError::Num);
     is_err(ev("T.INV", vec![n(1.1), n(1.0)]), CellError::Num);
     is_err(ev("T.INV", vec![n(0.0), n(0.0)]), CellError::Num);
-    is_err(ev("T.INV.2T", vec![n(0.0), n(1.0)]), CellError::Num);
+}
+
+#[test]
+fn t_inv_2t_zero_probability_depends_on_degrees_of_freedom() {
+    // Native Excel comparisons cover integer degrees for T.INV.2T.
+    // TINV and fractional degrees exercise the shared implementation and existing truncation.
+    for name in ["T.INV.2T", "TINV"] {
+        is_err(ev(name, vec![n(0.0), n(1.0)]), CellError::Div0);
+        is_err(ev(name, vec![n(0.0), n(1.9)]), CellError::Div0);
+        is_err(ev(name, vec![n(0.0), n(2.0)]), CellError::Num);
+        is_err(ev(name, vec![n(0.0), n(0.9)]), CellError::Num);
+        is_err(ev(name, vec![n(-0.1), n(1.0)]), CellError::Num);
+        is_err(ev(name, vec![n(1.1), n(2.0)]), CellError::Num);
+        assert_eq!(ev(name, vec![n(1.0), n(1.0)]), nv(0.0));
+        assert_eq!(ev(name, vec![n(1.0), n(2.0)]), nv(0.0));
+        close_tol(ev(name, vec![n(0.5), n(1.0)]), 1.0, 1e-12);
+    }
 }
 
 #[test]

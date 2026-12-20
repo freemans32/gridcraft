@@ -59,15 +59,14 @@ pub(super) fn ddb(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         return Err(CellError::Num);
     }
     let mut rate = factor / life;
-    // Book value at the start of the period. A period up to 1 starts at the cost, not above it.
     let old;
     if rate >= 1.0 {
         rate = 1.0;
-        old = if period <= 1.0 { cost } else { 0.0 };
+        old = if period == 1.0 { cost } else { 0.0 };
     } else {
-        old = cost * (1.0 - rate).powf((period - 1.0).max(0.0));
+        old = cost * (1.0 - rate).powf(period - 1.0);
     }
-    let new = old * (1.0 - rate);
+    let new = cost * (1.0 - rate).powf(period);
     let dep = if new < salvage { old - salvage } else { old - new };
     num_val(dep.max(0.0))
 }
@@ -152,15 +151,18 @@ pub(super) fn amordegrc(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     };
     let r = rate * coef;
     let mut book = cost;
-    let mut dep = (year_frac(c.date_system(), purchased, first, basis)? * r * cost).round();
+    // Only the returned charge is rounded; the book value carries the unrounded charges,
+    // so rounding does not accumulate across periods (#3963).
+    let mut dep = year_frac(c.date_system(), purchased, first, basis)? * r * cost;
     if period == 0.0 {
-        return num_val(dep);
+        // The first charge stops at salvage, as AMORLINC's does (#3964).
+        return num_val(dep.round().min(cost - salvage));
     }
     book -= dep;
     let mut rest = book - salvage;
     let mut n = 1.0;
     while n <= period {
-        dep = (r * book).round();
+        dep = r * book;
         rest -= dep;
         if rest < 0.0 {
             // The two final periods split what remains; afterwards nothing is left.
@@ -170,5 +172,5 @@ pub(super) fn amordegrc(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         book -= dep;
         n += 1.0;
     }
-    num_val(dep)
+    num_val(dep.round())
 }

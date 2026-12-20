@@ -15,10 +15,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
-        cmd!(noundo "file.recover", "Recover Unsaved Workbooks", ["File"], None, "{} → {enabled, documents: [{id, name, savedAt}], error} | {restore: id} → {index, title, warnings} | {discard: id} (desktop app only: copies of workbooks a run that ended without saving them left behind; restore opens one as a new unsaved workbook)", always, |s, p| s.recover(p)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
+        cmd!(noundo "file.recover", "Recover Unsaved Workbooks", ["File"], None, "{} → {enabled, documents: [{id, name, savedAt}], error} | {restore: id} → {index, title, warnings} | {discard: id} (desktop app only: copies of workbooks a run that ended without saving them left behind; restore opens one as a new unsaved workbook)", always, |s, p| s.recover(p)),
         cmd!("file.properties", "Properties", ["File"], None, "{title?, subject?, author?, company?, keywords?, description?}", has_doc, properties),
         cmd!(
             query "file.options",
@@ -35,10 +35,12 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Create a blank or sample workbook using the session region before its first calculation.
 fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
     let i = match str_param(p, "sample") {
         Some(name) => {
-            let wb = crate::sample::build(name).ok_or_else(|| bad("file.new", format!("unknown sample `{name}`")))?;
+            let mut wb = crate::sample::build(name).ok_or_else(|| bad("file.new", format!("unknown sample `{name}`")))?;
+            wb.region = s.region();
             let title = crate::sample::title(name);
             s.add_document(DocState::new(wb, None, title, crate::Trust::Local))
         }
@@ -47,6 +49,7 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"index": i, "title": s.doc()?.display_title()}))
 }
 
+/// Open a file or supplied bytes, then attach its document under the current session region.
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
     let (name, bytes) = if let Some(b) = str_param(p, "base64") {
         (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
@@ -76,6 +79,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             Some(_) => {}
         }
     }
+    // DATEVALUE and TIMEVALUE must use the session region on the first opening-time recalc.
+    wb.region = s.region();
     wb.source_dir = str_param(p, "path").and_then(crate::io::source_dir);
     // What `CELL("filename")` reports (#1489). A workbook opened from bytes knows its name but
     // never a folder, so it reports `[name]Sheet` with none; an import reports the file it came
@@ -97,7 +102,9 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     // an unprotected copy.
     let path = str_param(p, "path").filter(|_| !imported && !encrypted && !read_only).map(str::to_string);
     // Replace an untouched blank Book1 like Excel does.
-    if s.only_untouched_blank() {
+    if s.documents().len() == 1
+        && s.active().is_some_and(|d| d.path.is_none() && !d.is_dirty() && d.undo.is_empty() && d.wb.sheets.iter().all(|sh| sh.cells.is_empty()))
+    {
         s.close_document(0);
     }
     // Someone else may have made the file: its active content asks before it runs.
@@ -108,7 +115,6 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
-    doc.from_encrypted = encrypted;
     let i = s.add_document(doc);
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
@@ -137,7 +143,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
-            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
+            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": false})));
             return ok();
         }
     };
@@ -149,15 +155,9 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
-    let user = s.prefs.user_name.clone();
     let d = s.doc_mut()?;
-    // The document's own file keeps the format its content had when opened; any other path
-    // goes by its extension. Relative paths to linked workbooks are rewritten for the new folder.
+    // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
-    // A workbook saved as .xlsx records who saved it and when, as Excel does (File › Info).
-    if matches!(kind, None | Some(crate::io::FileKind::Xlsx)) {
-        crate::io::stamp_saved(&mut std::sync::Arc::make_mut(&mut d.wb).props, &user, &crate::io::w3cdtf_now());
-    }
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
     let bytes = match kind {
@@ -217,7 +217,7 @@ fn distinct_count_fields(wb: &gridcraft_model::Workbook) -> Vec<(usize, usize, u
 
 fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
     if str_param(p, "path").is_none() {
-        s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
+        s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true})));
         return ok();
     }
     save(s, p)
@@ -276,6 +276,7 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
 fn properties(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let pr = &mut cx.wb.props;
+        let mut fields = serde_json::Map::new();
         for (k, slot) in [
             ("title", &mut pr.title),
             ("subject", &mut pr.subject),
@@ -283,13 +284,13 @@ fn properties(s: &mut Session, p: &Json) -> Result<Json> {
             ("company", &mut pr.company),
             ("keywords", &mut pr.keywords),
             ("description", &mut pr.description),
-            ("category", &mut pr.category),
         ] {
             if let Some(v) = str_param(p, k) {
                 *slot = v.to_string();
             }
+            fields.insert(k.to_owned(), Json::String(slot.clone()));
         }
-        Ok(serde_json::to_value(&cx.wb.props).unwrap_or_default())
+        Ok(Json::Object(fields))
     })
 }
 

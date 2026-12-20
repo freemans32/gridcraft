@@ -375,6 +375,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Phóng to",
         "Restore Down" => "Khôi phục",
         "Close" => "Đóng",
+        "Exit" => "Thoát",
         "Options" => "Tùy chọn",
         "Blank workbook" => "Sổ làm việc trống",
         "Recent" => "Gần đây",

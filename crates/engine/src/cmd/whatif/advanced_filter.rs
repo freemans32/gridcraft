@@ -24,8 +24,7 @@ fn split_op(t: &str) -> (&str, &str) {
 pub(crate) fn criterion_matches(v: &Value, text: &str, crit: &Value) -> bool {
     let crit_text = match crit {
         Value::Empty => return true,
-        // Match explicit equality criteria: a tolerance also admits distinct stored numbers.
-        Value::Number(n) => return v.as_f64().is_some_and(|x| x == *n),
+        Value::Number(n) => return v.as_f64().is_some_and(|x| (x - n).abs() <= 1e-12 * n.abs().max(1.0)),
         Value::Bool(b) => return matches!(v, Value::Bool(x) if x == b),
         Value::Error(e) => return v.as_error() == Some(*e),
         Value::Text(t) => t.to_string(),
@@ -75,14 +74,47 @@ pub(crate) fn criterion_matches(v: &Value, text: &str, crit: &Value) -> bool {
         ">=" => matches!(cmp, Some(Ordering::Greater | Ordering::Equal)),
         "<=" => matches!(cmp, Some(Ordering::Less | Ordering::Equal)),
         _ => {
-            // Plain text criterion: begins with (wildcards allowed); a plain number equals exactly, as with an
-            // explicit `=` and a numeric criteria cell.
+            // Plain text criterion: begins with (wildcards allowed); a plain number equals.
             match (v, num) {
-                (Value::Number(a), Some(b)) => *a == b,
+                (Value::Number(a), Some(b)) => (a - b).abs() <= 1e-12 * b.abs().max(1.0),
                 _ => !v.is_empty() && wild(&format!("{lower_op}*")),
             }
         }
     }
+}
+
+/// Shifts a computed criterion's references for one list row.
+///
+/// Unqualified references with a relative row follow the list sheet and advance per record;
+/// explicit references to the list sheet advance per record; all other references stay fixed on
+/// their own sheet (or the criteria sheet when unqualified with an absolute row).
+fn shift_computed_criterion(
+    wb: &gridcraft_model::Workbook,
+    list_sheet: usize,
+    list_sheet_name: &str,
+    expr: gridcraft_formula::Expr,
+    dr: i64,
+) -> gridcraft_formula::Expr {
+    use gridcraft_formula::{Expr, RefKind, Reference, SheetSel, adjust::shift_relative};
+    expr.map(&mut |x| match x {
+        Expr::Ref(r) => {
+            let rel_row = match &r.kind {
+                RefKind::Cell(a) => !a.row_abs,
+                RefKind::Range(a, b) => !a.row_abs || !b.row_abs,
+                RefKind::Rows(_, a0, _, a1) => !a0 || !a1,
+                RefKind::Cols(..) => false,
+            };
+            match &r.sheet {
+                SheetSel::Current if rel_row => {
+                    let r = Reference { sheet: SheetSel::Named(list_sheet_name.to_owned()), ..r };
+                    shift_relative(Expr::Ref(r), dr, 0)
+                }
+                SheetSel::Named(name) if wb.sheet_index(name) == Some(list_sheet) => shift_relative(Expr::Ref(r), dr, 0),
+                _ => Expr::Ref(r),
+            }
+        }
+        other => other,
+    })
 }
 
 /// Most (list row, criteria row) pairs one Advanced Filter tests.
@@ -108,31 +140,12 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad(CMD, "the criteria range is too large"));
     }
     let wb = &d.wb;
-    let copy_to = str_param(p, "copyTo").map(|t| parse_range(wb, t, CMD)).transpose()?;
     let sh = wb.sheet(si).ok_or(EngineError::NoDocument)?;
-    let headers: Vec<String> =
-        (list.start.col..=list.end.col).map(|c| crate::display::cell_text(wb, sh, CellRef::new(list.start.row, c)).trim().to_lowercase()).collect();
-    let output_cols = if let Some((dsi, header_range)) = copy_to {
-        let dsh = wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
-        let requested: Vec<String> = (0..header_range.width().min(list.width()))
-            .map(|offset| {
-                crate::display::cell_text(wb, dsh, CellRef::new(header_range.start.row, header_range.start.col + offset)).trim().to_lowercase()
-            })
-            .filter(|header| !header.is_empty())
-            .collect();
-        if requested.is_empty() {
-            (0..list.width()).collect()
-        } else {
-            let selected: Vec<u32> =
-                requested.iter().filter_map(|header| headers.iter().position(|source| source == header).map(|offset| offset as u32)).collect();
-            if selected.is_empty() {
-                return Err(EngineError::Other("The extract headers don't match any column of the list.".into()));
-            }
-            selected
-        }
-    } else {
-        (0..list.width()).collect()
-    };
+    // The value's General text, not the cell's display text: a format never changes the match, and
+    // General's 11-character width never rounds two numeric headers into one key.
+    let header_key =
+        |sheet: &gridcraft_model::Sheet, c: CellRef| crate::display::value_text_full_as(wb, &sheet.value(c), "General").trim().to_lowercase();
+    let headers: Vec<String> = (list.start.col..=list.end.col).map(|c| header_key(sh, CellRef::new(list.start.row, c))).collect();
     let first_data = list.start.row + 1;
     // Criteria rows → conditions.
     let mut rows: Vec<Vec<Cond>> = Vec::new();
@@ -148,12 +161,21 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 if v.is_empty() && formula.is_none() {
                     continue;
                 }
-                let head = crate::display::cell_text(wb, csh, CellRef::new(crit.start.row, cc)).trim().to_lowercase();
+                let head_cell = CellRef::new(crit.start.row, cc);
+                let head = header_key(csh, head_cell);
                 match headers.iter().position(|h| !head.is_empty() && *h == head) {
                     Some(off) => conds.push(Cond::Compare(off as u32, v)),
                     None => match formula.and_then(|f| f.expr()) {
                         Some(e) => conds.push(Cond::Computed(e, at)),
-                        None => return Err(EngineError::Other(format!("The criteria label `{head}` doesn't match a column of the list."))),
+                        None => {
+                            let shown = crate::display::cell_text(wb, csh, head_cell);
+                            let label = if shown.trim().is_empty() {
+                                crate::display::value_text_full_as(wb, &csh.value(head_cell), "General")
+                            } else {
+                                shown
+                            };
+                            return Err(EngineError::Other(format!("The criteria label `{}` doesn't match a column of the list.", label.trim())));
+                        }
                     },
                 }
             }
@@ -177,7 +199,7 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                     criterion_matches(&v, &text, crit)
                 }
                 Cond::Computed(e, at) => {
-                    let shifted = gridcraft_formula::adjust::shift_relative(e.clone(), row as i64 - first_data as i64, 0);
+                    let shifted = shift_computed_criterion(wb, si, &sh.name, e.clone(), row as i64 - first_data as i64);
                     let v = gridcraft_calc::recalc::evaluate_expr(wb, criteria.map(|(si, _)| si).unwrap_or(si), *at, &shifted);
                     matches!(v.scalar().to_bool(), Ok(true))
                 }
@@ -190,22 +212,20 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     for row in first_data..=list.end.row {
         let mut ok = matches_row(row);
         if ok && unique {
-            let key: Vec<String> = output_cols
-                .iter()
-                .map(|offset| crate::display::cell_text(wb, sh, CellRef::new(row, list.start.col + *offset)).to_lowercase())
-                .collect();
+            let key: Vec<String> =
+                (list.start.col..=list.end.col).map(|c| crate::display::cell_text(wb, sh, CellRef::new(row, c)).to_lowercase()).collect();
             ok = seen.insert(key);
         }
         keep.push((row, ok));
     }
     let matched = keep.iter().filter(|(_, k)| *k).count();
-    if let Some((dsi, destination)) = copy_to {
-        let dest = destination.start;
+    if let Some(t) = str_param(p, "copyTo") {
+        let (dsi, dest) = parse_range(wb, t, CMD)?;
+        let dest = dest.start;
         let mut rows_out: Vec<u32> = vec![list.start.row];
         rows_out.extend(keep.iter().filter(|(_, k)| *k).map(|(r, _)| *r));
-        let end = dest
-            .offset(rows_out.len() as i64 - 1, output_cols.len() as i64 - 1)
-            .ok_or_else(|| bad(CMD, "the extract range exceeds the worksheet"))?;
+        let end =
+            dest.offset(rows_out.len() as i64 - 1, list.width() as i64 - 1).ok_or_else(|| bad(CMD, "the extract range exceeds the worksheet"))?;
         let out_range = RangeRef::new(dest, end);
         if dsi == si && out_range.intersects(&list) {
             return Err(EngineError::Other("The extract range can't overlap the list range.".into()));
@@ -214,10 +234,10 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .enumerate()
             .flat_map(|(i, row)| {
-                output_cols.iter().enumerate().map(move |(j, offset)| {
-                    let src = CellRef::new(*row, list.start.col + *offset);
+                (list.start.col..=list.end.col).map(move |c| {
+                    let src = CellRef::new(*row, c);
                     // The full output footprint was checked above.
-                    let to = CellRef::new(dest.row + i as u32, dest.col + j as u32);
+                    let to = CellRef::new(dest.row + i as u32, dest.col + c - list.start.col);
                     let style = sh.style_id(src);
                     (to, Cell { value: sh.value(src), formula: None, style, py: None })
                 })

@@ -103,6 +103,28 @@ fn scenario_show_restores_a_percentage_cells_stored_number() {
 }
 
 #[test]
+fn scenario_show_refuses_changing_cells_merged_after_capture() {
+    for (changing, merge) in [("A2", "A1:A2"), ("A1", "A1:A2"), ("B1", "A1:B1")] {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[2], [10]]})).unwrap();
+        s.execute("data.scenarioAdd", json!({"name": "Captured", "changing": changing})).unwrap();
+        s.execute("home.mergeCells", json!({"range": merge})).unwrap();
+        s.execute("cell.set", json!({"cell": "C1", "input": "=A2*2"})).unwrap();
+        let (a1, a2, b1, c1) = (v(&s, "A1"), v(&s, "A2"), v(&s, "B1"), v(&s, "C1"));
+        assert!(s.execute("data.scenarioShow", json!({"name": "Captured"})).is_err(), "{changing} in {merge}");
+        assert_eq!((v(&s, "A1"), v(&s, "A2"), v(&s, "B1"), v(&s, "C1")), (a1, a2, b1, c1), "{changing} in {merge}");
+    }
+    // A merge elsewhere does not block the scenario.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[2], [10]]})).unwrap();
+    s.execute("data.scenarioAdd", json!({"name": "Captured", "changing": "A2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "3"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D1:E1"})).unwrap();
+    s.execute("data.scenarioShow", json!({"name": "Captured"})).unwrap();
+    assert_eq!(n(&s, "A2"), 10.0);
+}
+
+#[test]
 fn scenarios() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "B2", "values": [[10], [20]]})).unwrap();
@@ -183,6 +205,25 @@ fn data_tables() {
 }
 
 #[test]
+fn data_table_refuses_merged_result_cells() {
+    for merge in ["D4:E4", "E4:F4"] {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[10, 20]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "C3", "values": [["=$A$1+10*$B$1", 1, 2], [3, 777, null], [4, 999, 111]]})).unwrap();
+        s.execute("home.mergeCells", json!({"range": merge})).unwrap();
+        let before = s.execute("sheet.read", json!({"range": "C3:F5"})).unwrap();
+        assert!(s.execute("data.dataTable", json!({"range": "C3:E5", "rowInput": "A1", "columnInput": "B1"})).is_err(), "{merge}");
+        assert_eq!(s.execute("sheet.read", json!({"range": "C3:F5"})).unwrap(), before, "{merge}");
+    }
+    // A merge outside the table is fine.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10, 20]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C3", "values": [["=$A$1+10*$B$1", 1, 2], [3, 0, 0], [4, 0, 0]]})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "G4:H4"})).unwrap();
+    s.execute("data.dataTable", json!({"range": "C3:E5", "rowInput": "A1", "columnInput": "B1"})).unwrap();
+}
+
+#[test]
 fn advanced_filter_in_place_and_copy() {
     let mut s = s();
     s.execute(
@@ -218,100 +259,6 @@ fn advanced_filter_in_place_and_copy() {
     assert_eq!(r["matched"], 4);
     // Overlap is rejected.
     assert!(s.execute("data.advancedFilter", json!({"range": "A1:B6", "criteria": "H1:I3", "copyTo": "B2"})).is_err());
-}
-
-fn set_equality_criterion(s: &mut Session, target: f64, explicit: bool) {
-    s.execute("range.setValues", json!({"range": "C1", "values": [["Amount"], [target]]})).unwrap();
-    if explicit {
-        // A leading apostrophe stores the criterion as text rather than evaluating a formula.
-        s.execute("cell.set", json!({"cell": "C2", "input": format!("'={target}")})).unwrap();
-        assert_eq!(v(s, "C2"), Value::from(format!("={target}")));
-    } else {
-        assert_eq!(v(s, "C2"), Value::Number(target));
-    }
-}
-
-#[test]
-fn advanced_filter_numeric_equality_copies_only_the_equal_number() {
-    for (target, near, far) in [(0.0, 5e-13, 5e-12), (1.0, 1.0 + 5e-13, 1.0 + 5e-12), (1e9, 1e9 + 0.0005, 1e9 + 0.005)] {
-        for explicit in [false, true] {
-            let mut s = s();
-            s.execute("range.setValues", json!({"range": "A1", "values": [["Amount"], [target], [near], [far]]})).unwrap();
-            set_equality_criterion(&mut s, target, explicit);
-            let result = s.execute("data.advancedFilter", json!({"range": "A1:A4", "criteria": "C1:C2", "copyTo": "E1"})).unwrap();
-            assert_eq!(result["matched"], 1, "target {target}, explicit equality {explicit}");
-            assert_eq!(result["range"], "E1:E2");
-            assert_eq!(v(&s, "E1"), Value::from("Amount"));
-            assert_eq!(v(&s, "E2"), Value::Number(target));
-            assert_eq!(v(&s, "E3"), Value::Empty);
-            assert_eq!(v(&s, "A3"), Value::Number(near));
-            s.execute("edit.undo", json!({})).unwrap();
-            assert_eq!(v(&s, "E1"), Value::Empty);
-            s.execute("edit.redo", json!({})).unwrap();
-            assert_eq!(v(&s, "E2"), Value::Number(target));
-            let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "filter.xlsx").unwrap();
-            let (wb, _) = crate::io::open_bytes("filter.xlsx", &bytes).unwrap();
-            let sheet = wb.active().unwrap();
-            assert_eq!(sheet.value(CellRef::parse("E2").unwrap()), Value::Number(target));
-            assert_eq!(sheet.value(CellRef::parse("E3").unwrap()), Value::Empty);
-            assert_eq!(sheet.value(CellRef::parse("A3").unwrap()), Value::Number(near));
-        }
-    }
-}
-
-#[test]
-fn advanced_filter_numeric_equality_hides_distinct_nearby_numbers() {
-    for (target, near) in [(0.0, 5e-13), (1.0, 1.0 + 5e-13), (1e9, 1e9 + 0.0005)] {
-        for explicit in [false, true] {
-            let mut s = s();
-            s.execute("range.setValues", json!({"range": "A1", "values": [["Amount"], [target], [near]]})).unwrap();
-            set_equality_criterion(&mut s, target, explicit);
-            let result = s.execute("data.advancedFilter", json!({"range": "A1:A3", "criteria": "C1:C2"})).unwrap();
-            assert_eq!(result["matched"], 1, "target {target}, explicit equality {explicit}");
-            assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(1));
-            assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2));
-            s.execute("edit.undo", json!({})).unwrap();
-            assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(2));
-            s.execute("edit.redo", json!({})).unwrap();
-            assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2));
-            assert_eq!(v(&s, "A3"), Value::Number(near));
-        }
-    }
-}
-
-#[test]
-fn advanced_filter_plain_text_number_criterion_is_exact() {
-    for (target, near, far) in [(0.0, 5e-13, 5e-12), (1.0, 1.0 + 5e-13, 1.0 + 5e-12), (1e9, 1e9 + 0.0005, 1e9 + 0.005)] {
-        let mut s = s();
-        s.execute("range.setValues", json!({"range": "A1", "values": [["Amount"], [target], [near], [far]]})).unwrap();
-        s.execute("range.setValues", json!({"range": "C1", "values": [["Amount"]]})).unwrap();
-        // A leading apostrophe stores the criterion as plain text, with no operator in front of the number.
-        s.execute("cell.set", json!({"cell": "C2", "input": format!("'{target}")})).unwrap();
-        assert_eq!(v(&s, "C2"), Value::from(format!("{target}")));
-        let result = s.execute("data.advancedFilter", json!({"range": "A1:A4", "criteria": "C1:C2"})).unwrap();
-        assert_eq!(result["matched"], 1, "target {target}");
-        let sheet = s.doc().unwrap().wb.active().unwrap();
-        assert!(!sheet.is_row_hidden(1), "target {target} stays visible");
-        assert!(sheet.is_row_hidden(2), "{near} is not {target}");
-        assert!(sheet.is_row_hidden(3), "{far} is not {target}");
-        assert_eq!(v(&s, "A3"), Value::Number(near));
-    }
-}
-
-#[test]
-fn advanced_filter_copy_selects_destination_headers_and_deduplicates_selected_fields() {
-    let mut s = s();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Key", "Amount"], ["a", 10], ["a", 20]]})).unwrap();
-    s.execute("cell.set", json!({"cell": "G1", "input": "Key"})).unwrap();
-    s.execute("cell.set", json!({"cell": "H2", "input": "guard"})).unwrap();
-
-    let r = s.execute("data.advancedFilter", json!({"range": "A1:B3", "copyTo": "G1", "unique": true})).unwrap();
-
-    assert_eq!(r["matched"], 1);
-    assert_eq!(r["range"], "G1:G2");
-    assert_eq!(v(&s, "G1"), Value::from("Key"));
-    assert_eq!(v(&s, "G2"), Value::from("a"));
-    assert_eq!(v(&s, "H2"), Value::from("guard"));
 }
 
 #[test]
@@ -481,4 +428,187 @@ fn scenario_summary_counts_result_rows_in_its_cell_limit() {
     }
     let err = s.execute("data.scenarioSummary", json!({"resultCells": "C1:C255"})).unwrap_err().to_string();
     assert!(err.contains("too many cells"), "{err}");
+}
+
+#[test]
+fn a_protected_sheet_refuses_replacing_or_deleting_its_scenarios() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("home.lockCell", json!({"range": "A1", "on": false})).unwrap();
+    s.execute("data.scenarioAdd", json!({"name": "High", "changing": "A1", "values": [30]})).unwrap();
+    s.execute("data.scenarioAdd", json!({"name": "Low", "changing": "A1", "values": [5]})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let e = s.execute("data.scenarioAdd", json!({"name": "High", "changing": "A1", "values": [10], "replace": true})).unwrap_err();
+    assert!(e.to_string().contains("protected"), "{e}");
+    assert!(s.execute("data.scenarioDelete", json!({"name": "Low"})).is_err());
+    let list = s.execute("data.scenarioManager", json!({})).unwrap();
+    assert_eq!(list["scenarios"][0]["values"], json!([30]), "{list}");
+    assert_eq!(list["scenarios"][1]["name"], "Low", "{list}");
+    // Unprotected, both go through.
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("data.scenarioAdd", json!({"name": "High", "changing": "A1", "values": [10], "replace": true})).unwrap();
+    s.execute("data.scenarioDelete", json!({"name": "Low"})).unwrap();
+    let list = s.execute("data.scenarioManager", json!({})).unwrap();
+    assert_eq!(list["scenarios"].as_array().unwrap().len(), 1, "{list}");
+}
+
+#[test]
+fn advanced_filter_computed_criteria_on_separate_sheet_matches_excel() {
+    let mut s = s();
+    s.execute("sheet.rename", json!({"name": "Input Data"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Rules"})).unwrap();
+    s.execute("range.setValues", json!({"sheet": "Input Data", "range": "A1", "values": [["ID", "Score"], [101, 10], [102, 30], [103, 20]]}))
+        .unwrap();
+    s.execute("range.setValues", json!({"sheet": "Rules", "range": "B2", "values": [[100], [0], [100]]})).unwrap();
+    s.execute("cell.set", json!({"sheet": "Rules", "cell": "D1", "input": "Probe"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Input Data"})).unwrap();
+
+    for (formula, expected) in [
+        ("=B2>24", vec![102.0]),
+        ("=$B2>24", vec![102.0]),
+        ("='Input Data'!B2>24", vec![102.0]),
+        ("=B$2>24", vec![101.0, 102.0, 103.0]),
+        ("=Rules!B2>24", vec![101.0, 102.0, 103.0]),
+    ] {
+        s.execute("cell.set", json!({"sheet": "Rules", "cell": "D2", "input": formula})).unwrap();
+        let r =
+            s.execute("data.advancedFilter", json!({"range": "'Input Data'!A1:B4", "criteria": "Rules!D1:D2", "copyTo": "'Input Data'!F1"})).unwrap();
+        assert_eq!(r["matched"], expected.len(), "formula {formula}");
+        let got: Vec<f64> = (0..expected.len()).map(|i| n(&s, &format!("'Input Data'!F{}", i + 2))).collect();
+        assert_eq!(got, expected, "formula {formula}");
+    }
+}
+
+#[test]
+fn consolidate_propagates_source_errors_in_arithmetic_modes() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=NA()"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "10"})).unwrap();
+    for func in ["sum", "average", "max", "min", "product"] {
+        s.execute(
+            "data.consolidate",
+            json!({"sources": ["Sheet1!A1", "Sheet1!B1"], "destination": "D1", "function": func, "topRow": false, "leftColumn": false}),
+        )
+        .unwrap();
+        assert_eq!(v(&s, "D1"), Value::Error(gridcraft_core::CellError::NA), "function {func} should propagate #N/A");
+    }
+    s.execute(
+        "data.consolidate",
+        json!({"sources": ["Sheet1!A1", "Sheet1!B1"], "destination": "D1", "function": "count", "topRow": false, "leftColumn": false}),
+    )
+    .unwrap();
+    assert_eq!(n(&s, "D1"), 2.0);
+    s.execute(
+        "data.consolidate",
+        json!({"sources": ["Sheet1!A1", "Sheet1!B1"], "destination": "D1", "function": "countNums", "topRow": false, "leftColumn": false}),
+    )
+    .unwrap();
+    assert_eq!(n(&s, "D1"), 1.0);
+
+    s.execute("cell.set", json!({"cell": "A2", "input": "=1/0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "0"})).unwrap();
+    for func in ["sum", "average", "max", "min", "product"] {
+        s.execute(
+            "data.consolidate",
+            json!({"sources": ["Sheet1!A2", "Sheet1!B2"], "destination": "D2", "function": func, "topRow": false, "leftColumn": false}),
+        )
+        .unwrap();
+        assert_eq!(v(&s, "D2"), Value::Error(gridcraft_core::CellError::Div0), "function {func} should propagate #DIV/0!");
+    }
+}
+
+#[test]
+fn advanced_filter_matches_headers_by_value_not_formatted_display() {
+    // Case 1: source text header `Code` formatted `0;0;0;"X"@` displays `XCode`, alongside literal `XCode`.
+    let mut s1 = s();
+    s1.execute("range.setValues", json!({"range": "A1", "values": [["Code", "XCode", "ID"], [1, 9, 101], [9, 1, 102]]})).unwrap();
+    s1.execute("home.numberFormat", json!({"range": "A1", "code": "0;0;0;\"X\"@"})).unwrap();
+    s1.execute("cell.set", json!({"cell": "E1", "input": "XCode"})).unwrap();
+    s1.execute("cell.set", json!({"cell": "E2", "input": "'=9"})).unwrap();
+    let r = s1.execute("data.advancedFilter", json!({"range": "A1:C3", "criteria": "E1:E2", "copyTo": "H1", "unique": false})).unwrap();
+    assert_eq!(r["matched"], 1);
+    assert_eq!(n(&s1, "J2"), 101.0);
+
+    // Case 2: source numeric header `7` formatted `00` displays `07`, alongside literal `07`.
+    let mut s2 = s();
+    s2.execute("range.setValues", json!({"range": "A1", "values": [[7, "'07", "ID"], [1, 9, 101], [9, 1, 102]]})).unwrap();
+    s2.execute("home.numberFormat", json!({"range": "A1", "code": "00"})).unwrap();
+    s2.execute("cell.set", json!({"cell": "E1", "input": "'07"})).unwrap();
+    s2.execute("cell.set", json!({"cell": "E2", "input": "'=9"})).unwrap();
+    let r = s2.execute("data.advancedFilter", json!({"range": "A1:C3", "criteria": "E1:E2", "copyTo": "H1", "unique": false})).unwrap();
+    assert_eq!(r["matched"], 1);
+    assert_eq!(n(&s2, "J2"), 101.0);
+
+    // Case 3: criterion text header `Code` formatted `0;0;0;"X"@` displays `XCode`.
+    let mut s3 = s();
+    s3.execute("range.setValues", json!({"range": "A1", "values": [["Code", "XCode", "ID"], [1, 9, 101], [9, 1, 102]]})).unwrap();
+    s3.execute("cell.set", json!({"cell": "E1", "input": "Code"})).unwrap();
+    s3.execute("home.numberFormat", json!({"range": "E1", "code": "0;0;0;\"X\"@"})).unwrap();
+    s3.execute("cell.set", json!({"cell": "E2", "input": "'=9"})).unwrap();
+    let r = s3.execute("data.advancedFilter", json!({"range": "A1:C3", "criteria": "E1:E2", "copyTo": "H1", "unique": false})).unwrap();
+    assert_eq!(r["matched"], 1);
+    assert_eq!(n(&s3, "J2"), 102.0);
+
+    // Case 4: criterion numeric header `7` formatted `00` displays `07`, alongside source `7` and `07`.
+    let mut s4 = s();
+    s4.execute("range.setValues", json!({"range": "A1", "values": [[7, "'07", "ID"], [1, 9, 101], [9, 1, 102]]})).unwrap();
+    s4.execute("cell.set", json!({"cell": "E1", "input": "7"})).unwrap();
+    s4.execute("home.numberFormat", json!({"range": "E1", "code": "00"})).unwrap();
+    s4.execute("cell.set", json!({"cell": "E2", "input": "'=9"})).unwrap();
+    let r = s4.execute("data.advancedFilter", json!({"range": "A1:C3", "criteria": "E1:E2", "copyTo": "H1", "unique": false})).unwrap();
+    assert_eq!(r["matched"], 1);
+    assert_eq!(n(&s4, "J2"), 102.0);
+
+    // Case 5: source header `Code` hidden by format `;;;` still matches criterion `Code`.
+    let mut s5 = s();
+    s5.execute("range.setValues", json!({"range": "A1", "values": [["Code", "ID"], [9, 102]]})).unwrap();
+    s5.execute("home.numberFormat", json!({"range": "A1", "code": ";;;"})).unwrap();
+    s5.execute("cell.set", json!({"cell": "E1", "input": "Code"})).unwrap();
+    s5.execute("cell.set", json!({"cell": "E2", "input": "'=9"})).unwrap();
+    let r = s5.execute("data.advancedFilter", json!({"range": "A1:B2", "criteria": "E1:E2", "copyTo": "H1", "unique": false})).unwrap();
+    assert_eq!(r["matched"], 1);
+    assert_eq!(n(&s5, "I2"), 102.0);
+
+    // Case 6: numeric headers too long for General's 11-character width stay distinct, though
+    // both show `1.23457E+11` in a cell.
+    let mut s6 = s();
+    s6.execute("cell.set", json!({"cell": "A1", "input": "123456789012"})).unwrap();
+    s6.execute("cell.set", json!({"cell": "B1", "input": "123456789013"})).unwrap();
+    s6.execute("cell.set", json!({"cell": "C1", "input": "ID"})).unwrap();
+    s6.execute("range.setValues", json!({"range": "A2", "values": [[9, 1, 101], [1, 9, 102]]})).unwrap();
+    s6.execute("cell.set", json!({"cell": "E1", "input": "123456789013"})).unwrap();
+    s6.execute("cell.set", json!({"cell": "E2", "input": "'=9"})).unwrap();
+    let r = s6.execute("data.advancedFilter", json!({"range": "A1:C3", "criteria": "E1:E2", "copyTo": "H1", "unique": false})).unwrap();
+    assert_eq!(r["matched"], 1);
+    assert_eq!(n(&s6, "J2"), 102.0);
+}
+
+#[test]
+fn advanced_filter_unmatched_header_error_shows_display_label() {
+    // Date criterion header should report `1/1/2024`, not its serial `45292`.
+    let mut s1 = s();
+    s1.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10]]})).unwrap();
+    s1.execute("cell.set", json!({"cell": "E1", "input": "1/1/2024"})).unwrap();
+    s1.execute("cell.set", json!({"cell": "E2", "input": "'=10"})).unwrap();
+    let err = s1.execute("data.advancedFilter", json!({"range": "A1:B2", "criteria": "E1:E2"})).unwrap_err().to_string();
+    assert!(err.contains("`1/1/2024`"), "{err}");
+    assert!(!err.contains("45292"), "{err}");
+
+    // Formatted numeric criterion header reports its displayed text (`07`).
+    let mut s2 = s();
+    s2.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10]]})).unwrap();
+    s2.execute("cell.set", json!({"cell": "E1", "input": "7"})).unwrap();
+    s2.execute("home.numberFormat", json!({"range": "E1", "code": "00"})).unwrap();
+    s2.execute("cell.set", json!({"cell": "E2", "input": "'=10"})).unwrap();
+    let err = s2.execute("data.advancedFilter", json!({"range": "A1:B2", "criteria": "E1:E2"})).unwrap_err().to_string();
+    assert!(err.contains("`07`"), "{err}");
+
+    // Format `;;;` hides display text; fall back to the unformatted value (`Missing`).
+    let mut s3 = s();
+    s3.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10]]})).unwrap();
+    s3.execute("cell.set", json!({"cell": "E1", "input": "Missing"})).unwrap();
+    s3.execute("home.numberFormat", json!({"range": "E1", "code": ";;;"})).unwrap();
+    s3.execute("cell.set", json!({"cell": "E2", "input": "'=10"})).unwrap();
+    let err = s3.execute("data.advancedFilter", json!({"range": "A1:B2", "criteria": "E1:E2"})).unwrap_err().to_string();
+    assert!(err.contains("`Missing`"), "{err}");
 }

@@ -80,7 +80,6 @@ pub(crate) mod text;
 pub(crate) mod util;
 
 pub use ets::Timeline;
-pub use math::power_of;
 pub use stat::{aggregate_values, aggregate_values_k};
 
 /// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
@@ -113,7 +112,13 @@ impl Arg {
 
 /// Services a function may need from the host.
 pub trait Ctx {
+    /// Select the workbook calendar used to interpret and return date serials.
     fn date_system(&self) -> DateSystem;
+    /// The regional format for date text consumed by DATEVALUE and TIMEVALUE. Other worksheet
+    /// functions keep their existing canonical en-US text-to-number coercion.
+    fn region(&self) -> &gridcraft_core::Region {
+        gridcraft_core::region::default_region()
+    }
     /// Current local date-time serial.
     fn now_serial(&self) -> f64;
     /// Uniform in [0, 1).

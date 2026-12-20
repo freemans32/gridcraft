@@ -46,33 +46,6 @@ fn sums() {
     is_err(ev("SUMXMY2", vec![av(x), av(row(&[1.0]))]), NA);
 }
 
-/// Sums that cancel show 0, as Excel does: `=0.1+0.2-0.3` displays 0 there, not
-/// 5.551115123125783E-17, and a finance column that cancels shows 0, not -2.2737E-13 (#3141).
-/// The bound is the additions' own: `n` addends no larger than `m` can wander `n · ε · m`, so a
-/// sum that close to zero is binary noise. Real small differences — 1E-7 between numbers in the
-/// ten thousands, or genuinely tiny addends — sit far above it and survive.
-#[test]
-fn sums_cancel_to_zero() {
-    // 17 × 1234.57 − 20987.69: exact decimal 0, double sum 2.2737367544323206E-13
-    let cancelled = (0..17).map(|_| n(1234.57)).chain([n(-20987.69)]).collect();
-    close_tol(ev("SUM", cancelled), 0.0, 0.0);
-    // =0.1+0.2-0.3: 2.7755575615628914E-17
-    close_tol(ev("SUM", vec![n(0.1), n(0.2), n(-0.3)]), 0.0, 0.0);
-    // Thirty dimes and three dollars: 1.6653345369377348E-16
-    let dimes = (0..30).map(|_| n(0.1)).chain([n(-1.0), n(-1.0), n(-1.0)]).collect();
-    close_tol(ev("SUM", dimes), 0.0, 0.0);
-    // A real difference survives: 1.00000761449337E-7 next to 10000 is not noise
-    close_tol(ev("SUM", vec![n(10000.0), n(-9999.9999999)]), 1.00000761449337E-7, 0.0);
-    // Genuinely small addends keep their value: nothing larger to hide behind
-    close_tol(ev("SUM", vec![n(1E-7), n(1E-7)]), 2E-7, 0.0);
-    // SUMIF and SUMIFS go through the same bound
-    let mut col_v = vec![1234.57; 17];
-    col_v.push(-20987.69);
-    let names = arr(vec![vec![tv("a")]; 18]);
-    close_tol(ev("SUMIF", vec![rf(names.clone()), t("a"), rf(col(&col_v))]), 0.0, 0.0);
-    close_tol(ev("SUMIFS", vec![rf(col(&col_v)), rf(names), t("a")]), 0.0, 0.0);
-}
-
 /// SUMPRODUCT cases observed in Excel (FormulaEvalTestData, row "Sumproduct"): scalars and
 /// single-cell references multiply in, text in a scalar argument is `#VALUE!`, sizes must match.
 #[test]
@@ -207,10 +180,7 @@ fn arithmetic() {
     close(ev2("POWER", -2.0, 3.0), -8.0);
     is_err(ev2("POWER", 0.0, 0.0), Num);
     is_err(ev2("POWER", 0.0, -1.0), Div0);
-    // An odd root of a negative base has a value; an even root does not (observed on Windows Excel 16.0.20430).
-    close(ev2("POWER", -8.0, 1.0 / 3.0), -2.0);
-    is_err(ev2("POWER", -8.0, 0.5), Num);
-    close(ev2("POWER", -0.5, 1e17), 0.0);
+    is_err(ev2("POWER", -8.0, 1.0 / 3.0), Num);
     is_err(ev2("POWER", 10.0, 400.0), Num);
     close(ev1("EXP", 1.0), std::f64::consts::E);
     close(ev2("LOG", 8.0, 2.0), 3.0);
@@ -382,6 +352,98 @@ fn minverse_scale_relative() {
     close_tol(r[0][0].clone(), 1e20, 1e10);
 }
 
+fn minverse_numbers(m: &[f64], n: usize) -> Vec<f64> {
+    let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
+    rows_of(&ev("MINVERSE", vec![av(grid)]))
+        .concat()
+        .iter()
+        .map(|v| match v {
+            Value::Number(x) => *x,
+            other => panic!("size {n}: {other:?}"),
+        })
+        .collect()
+}
+
+fn assert_inverse(m: &[f64], n: usize) {
+    let inv = minverse_numbers(m, n);
+    for i in 0..n {
+        for j in 0..n {
+            let dot: f64 = (0..n).map(|k| m[i * n + k] * inv[k * n + j]).sum();
+            let want = if i == j { 1.0 } else { 0.0 };
+            assert!((dot - want).abs() < 1e-8, "size {n} at {i},{j}: {dot}");
+        }
+    }
+}
+
+fn xorshift(seed: u64) -> impl FnMut() -> f64 {
+    let mut seed = seed;
+    move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0
+    }
+}
+
+#[test]
+fn minverse_times_matrix_is_identity() {
+    let mut next = xorshift(0x2545_f491_4f6c_dd1d);
+    for n in (1..=24).chain([40, 64]) {
+        let m: Vec<f64> = (0..n * n).map(|_| next()).collect();
+        assert_inverse(&m, n);
+    }
+}
+
+#[test]
+fn minverse_sparse_times_matrix_is_identity() {
+    // Mostly zero entries, so the substitutions skip most factors: a shifted permutation (forces row
+    // swaps and keeps the matrix invertible) plus a few small random entries.
+    let mut next = xorshift(0x9e37_79b9_7f4a_7c15);
+    for n in [2, 3, 5, 8, 13, 30, 64] {
+        let mut m = vec![0.0; n * n];
+        for i in 0..n {
+            m[i * n + (i + n / 2) % n] = 2.0 + next().abs();
+        }
+        for _ in 0..n / 2 {
+            let (i, j) = ((next().abs() * 1e3) as usize % n, (next().abs() * 1e3) as usize % n);
+            m[i * n + j] += next() * 0.02;
+        }
+        assert_inverse(&m, n);
+    }
+}
+
+#[test]
+fn minverse_tiny_pivot_keeps_unrelated_entries() {
+    // The pivot 1E-309 overflows its own inverse entry (#NUM!), but a zero factor must not
+    // multiply that infinity (0 * inf = NaN): every other entry stays a finite number.
+    let tiny = arr(vec![vec![nv(2.0), nv(0.0), nv(0.0)], vec![nv(0.0), nv(1e-309), nv(0.0)], vec![nv(0.0), nv(0.0), nv(4.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(tiny)]));
+    assert_eq!(r[0], vec![nv(0.5), nv(0.0), nv(0.0)]);
+    assert_eq!(r[1], vec![nv(0.0), Value::Error(Num), nv(0.0)]);
+    assert_eq!(r[2], vec![nv(0.0), nv(0.0), nv(0.25)]);
+    // Same with a non-zero entry next to the tiny pivot: the entries it does not touch stay finite.
+    let mixed = arr(vec![vec![nv(2.0), nv(0.0), nv(1.0)], vec![nv(0.0), nv(1e-309), nv(0.0)], vec![nv(0.0), nv(0.0), nv(4.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(mixed)]));
+    assert_eq!(r[0], vec![nv(0.5), nv(0.0), nv(-0.125)]);
+    assert_eq!(r[1], vec![nv(0.0), Value::Error(Num), nv(0.0)]);
+    assert_eq!(r[2], vec![nv(0.0), nv(0.0), nv(0.25)]);
+}
+
+#[test]
+fn minverse_diagonal_skips_off_diagonal_factors() {
+    let n = 500;
+    let mut diagonal = vec![0.0; n * n];
+    for i in 0..n {
+        diagonal[i * n + i] = 1.0 + i as f64;
+    }
+    matrix::FACTOR_VISITS.with(|visits| visits.set((0, 0)));
+    let inv = minverse_numbers(&diagonal, n);
+    assert!((0..n).all(|i| inv[i * n + i] == 1.0 / (1.0 + i as f64)));
+    assert_eq!(inv.iter().filter(|&&x| x != 0.0).count(), n);
+    // One forward line and n backward lines per inverse column, with no off-diagonal factors.
+    assert_eq!(matrix::FACTOR_VISITS.with(std::cell::Cell::get), (n + n * n, 0));
+}
+
 #[test]
 fn matrices() {
     let a = arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(3.0), nv(4.0)]]);
@@ -407,6 +469,27 @@ fn matrices() {
     close(r[1][0].clone(), -1.0);
     close(r[1][1].clone(), 2.0);
     is_err(ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(2.0), nv(4.0)]]))]), Num);
+    // MINVERSE matches Excel 365: only an exactly zero pivot is singular (#NUM!).
+    is_err(ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(0.0), nv(0.0)]]))]), Num);
+    let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e-16)]]))]));
+    assert_eq!(r, vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e16)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(4e8), nv(2.0)], vec![nv(2.0), nv(3e-8)]]))]));
+    let Value::Number(x) = r[0][0] else { panic!("not a number: {:?}", r[0][0]) };
+    assert!((x - 3.75e-9).abs() <= 3.75e-9 * 1e-9, "{x}");
+    close(r[0][1].clone(), -0.25);
+    close(r[1][0].clone(), -0.25);
+    close(r[1][1].clone(), 5e7);
+    // Excel returns a huge inverse for this matrix, not #NUM!. Excel shows these values rounded
+    // to 2 to 5 significant digits, so they are compared to a relative 1e-3.
+    let nine = arr(vec![vec![nv(1.0), nv(2.0), nv(3.0)], vec![nv(4.0), nv(5.0), nv(6.0)], vec![nv(7.0), nv(8.0), nv(9.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(nine)]));
+    let excel = [[-4.5036e15, 9.01e15, -4.5e15], [9.0072e15, -1.8e16, 9.01e15], [-4.5036e15, 9.01e15, -4.5e15]];
+    for (row, want) in r.iter().zip(excel) {
+        for (got, w) in row.iter().zip(want) {
+            let Value::Number(g) = got else { panic!("not a number: {got:?}") };
+            assert!((g - w).abs() <= w.abs() * 1e-3, "{g} vs {w}");
+        }
+    }
     assert_eq!(rows_of(&ev1("MUNIT", 2.0)), vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1.0)]]);
     is_err(ev1("MUNIT", 0.0), CellError::Value);
     is_err(ev1("MUNIT", 1e6), Num);

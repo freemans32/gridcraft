@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use gridcraft_core::parse::coerce_number_text;
+use gridcraft_core::parse::parse_number_text;
 use gridcraft_core::{CellError, Value, compare_numbers, compare_text};
 
 /// Longest text criterion COUNTIF and its relatives accept, in UTF-16 code units as Excel
@@ -24,8 +24,8 @@ enum Operand {
     Number(f64),
     Bool(bool),
     Error(CellError),
-    /// Text, with its pattern worked out once for all the cells it is compared with.
-    Text(String, Vec<Tok>),
+    /// Text (lower-cased chars kept for wildcard matching).
+    Text(String),
     /// A criterion cut to its first 255 UTF-16 units in the middle of a surrogate pair: the
     /// complete characters before the cut, followed (in Excel) by a lone high surrogate.
     ///
@@ -109,7 +109,7 @@ impl Criterion {
         let (op, rest) = split_op(t);
         let operand = if rest.is_empty() {
             Operand::Blank
-        } else if let Some(n) = coerce_number_text(rest) {
+        } else if let Some(n) = parse_number_text(rest) {
             Operand::Number(n)
         } else if rest.eq_ignore_ascii_case("TRUE") {
             Operand::Bool(true)
@@ -118,7 +118,7 @@ impl Criterion {
         } else if let Some(e) = CellError::parse(rest) {
             Operand::Error(e)
         } else {
-            Operand::Text(rest.to_string(), tokenize(rest))
+            Operand::Text(rest.to_string())
         };
         Criterion { op, operand, bare_empty: false }
     }
@@ -141,7 +141,7 @@ impl Criterion {
         let cell = match v {
             Value::Number(x) => Some(*x),
             // Numeric text matches only for equality (COUNTIF("1") counts text "1").
-            Value::Text(t) if matches!(self.op, Op::Eq | Op::Ne) => coerce_number_text(t),
+            Value::Text(t) if matches!(self.op, Op::Eq | Op::Ne) => parse_number_text(t),
             _ => None,
         };
         match cell {
@@ -150,11 +150,15 @@ impl Criterion {
         }
     }
 
-    fn matches_text(&self, v: &Value, pat: &str, tokens: &[Tok]) -> bool {
+    fn matches_text(&self, v: &Value, pat: &str) -> bool {
         match self.op {
             Op::Eq | Op::Ne => {
                 // Blank cells hold no text: `"*"` skips them and `"<>*"` counts them.
-                let m = matches!(v, Value::Text(t) if tokens_match(tokens, t));
+                let cell_text = match v {
+                    Value::Text(t) => Some(t.to_string()),
+                    _ => None,
+                };
+                let m = cell_text.is_some_and(|t| wildcard_match(pat, &t));
                 if self.op == Op::Eq { m } else { !m }
             }
             _ => match v {
@@ -176,25 +180,25 @@ impl Criterion {
     /// Whether a cell value satisfies the criterion.
     pub(crate) fn matches(&self, v: &Value) -> bool {
         let v = match v {
-            Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
-            other => other,
+            Value::Array(a) => a.data.first().cloned().unwrap_or(Value::Empty),
+            other => other.clone(),
         };
         if self.bare_empty {
-            return matches!(v, Value::Empty) || matches!(v, Value::Text(t) if t.is_empty());
+            return matches!(&v, Value::Empty) || matches!(&v, Value::Text(t) if t.is_empty());
         }
         match &self.operand {
-            Operand::Blank => self.matches_blank(v),
-            Operand::Number(n) => self.matches_number(v, *n),
-            Operand::Bool(b) => match v {
+            Operand::Blank => self.matches_blank(&v),
+            Operand::Number(n) => self.matches_number(&v, *n),
+            Operand::Bool(b) => match &v {
                 Value::Bool(x) => cmp_op(self.op, x.cmp(b)),
                 _ => self.op == Op::Ne,
             },
-            Operand::Error(e) => match v {
+            Operand::Error(e) => match &v {
                 Value::Error(x) => cmp_op(self.op, x.code().cmp(&e.code())),
                 _ => self.op == Op::Ne,
             },
-            Operand::Text(pat, tokens) => self.matches_text(v, pat, tokens),
-            Operand::CutText(kept) => self.matches_cut_text(v, kept),
+            Operand::Text(pat) => self.matches_text(&v, pat),
+            Operand::CutText(kept) => self.matches_cut_text(&v, kept),
         }
     }
 }
@@ -270,19 +274,10 @@ pub(crate) fn has_wildcards(pattern: &str) -> bool {
 
 /// Case-insensitive whole-text match with `*`, `?` and `~` escapes.
 pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
-    tokens_match(&tokenize(pattern), text)
-}
-
-/// [`wildcard_match`] of a pattern already tokenized. A pattern without wildcards needs no copy of
-/// the text: criteria compare one with every cell of a column.
-fn tokens_match(tokens: &[Tok], text: &str) -> bool {
-    if tokens.iter().all(|t| matches!(t, Tok::Char(_))) {
-        let mut chars = text.chars().map(lower_char);
-        return tokens.iter().all(|t| matches!(t, Tok::Char(c) if chars.next() == Some(*c))) && chars.next().is_none();
-    }
+    let p = tokenize(pattern);
     let t = lower_chars(text);
     let mut budget = MAX_STEPS;
-    match_from(tokens, &t, true, &mut budget).is_some()
+    match_from(&p, &t, true, &mut budget).is_some()
 }
 
 /// Steps one `match_from` call may take. An honest match against Excel's 32,767-character
@@ -388,22 +383,6 @@ pub(crate) fn lookup_equal(needle: &Value, hay: &Value, wild: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The shortcut for a pattern without wildcards answers as the general match does.
-    #[test]
-    fn a_pattern_without_wildcards_matches_as_the_general_match_does() {
-        let texts = ["", "a", "A", "ab", "AB", "abc", "\u{130}", "i", "I", "i\u{307}", "stra\u{df}e", "STRASSE", "~", "*", "?", "a*b"];
-        let patterns = ["a", "AB", "abc", "\u{130}", "i", "stra\u{df}e", "~~", "~*", "~?", "a~*b", "x"];
-        for pattern in patterns {
-            let tokens = tokenize(pattern);
-            assert!(tokens.iter().all(|t| matches!(t, Tok::Char(_))), "{pattern}");
-            for text in texts {
-                let mut budget = MAX_STEPS;
-                let general = match_from(&tokens, &lower_chars(text), true, &mut budget).is_some();
-                assert_eq!(tokens_match(&tokens, text), general, "{pattern} against {text}");
-            }
-        }
-    }
 
     fn m(c: &str, v: Value) -> bool {
         Criterion::parse(&Value::from(c)).matches(&v)
